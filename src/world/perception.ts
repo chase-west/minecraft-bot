@@ -56,7 +56,29 @@ export function detachPerception(client: BedrockClient): void {
 // when BDS sends sparse / partial attribute snapshots.
 let warnedHealthNaN = false;
 
+/** Populate world.itemNames from an itemstates array (network_id → name).
+ * Bedrock inventory packets and recipe outputs reference items only by numeric
+ * network_id, so without this every slot/recipe name is undefined and
+ * sense()/crafting/reward see an empty inventory. Safe to call repeatedly. */
+function loadItemPalette(world: World, itemstates: unknown): void {
+  if (!Array.isArray(itemstates) || itemstates.length === 0) return;
+  world.itemNames.clear();
+  for (const s of itemstates as Array<{ runtime_id?: number; name?: string }>) {
+    if (s && typeof s.runtime_id === "number" && typeof s.name === "string") {
+      world.itemNames.set(s.runtime_id, s.name.replace(/^minecraft:/, ""));
+    }
+  }
+  log.info(`item palette: ${world.itemNames.size} item names loaded`);
+}
+
 export function attachPerception(client: BedrockClient, world: World): void {
+  // Item palette (1.21.60+ sends this as its own packet, before crafting_data
+  // and the first inventory sync). Must populate world.itemNames so item names
+  // resolve everywhere downstream.
+  client.on("item_registry", (pkt: any) => {
+    loadItemPalette(world, pkt.itemstates ?? pkt.items);
+  });
+
   client.on("start_game", (pkt: any) => {
     // Field names vary between bedrock-protocol versions: entity_id, runtime_entity_id, etc.
     const rid = pkt.runtime_entity_id ?? pkt.entity_id_self ?? pkt.entity_id;
@@ -73,6 +95,11 @@ export function attachPerception(client: BedrockClient, world: World): void {
     if (typeof pkt.player_gamemode === "number") world.self.gameMode = pkt.player_gamemode;
     if (typeof pkt.dimension === "number") world.self.dimension = pkt.dimension;
     log.info(`start_game: pos=${JSON.stringify(world.self.position)} entityId=${world.self.runtimeEntityId} gamemode=${world.self.gameMode} dim=${world.self.dimension}`);
+
+    // Older versions carried the item palette inline in start_game; 1.21.60+
+    // moved it to a dedicated item_registry packet (handled below). Read it here
+    // too in case the server still inlines it.
+    loadItemPalette(world, pkt.itemstates);
 
     // CRITICAL post-spawn handshake (bedrock-protocol Discussion #566). Without
     // these three packets, BDS keeps the player in a "still loading / immortal"
@@ -379,7 +406,8 @@ export function attachPerception(client: BedrockClient, world: World): void {
       world.inventory.set(i, {
         networkId: it.network_id,
         count: it.count,
-        name: it.name,
+        name: it.name ?? world.itemNames.get(it.network_id),
+        stackId: it.has_stack_id ? it.stack_id : undefined,
         nbt: it.extra?.nbt,
       });
     }
@@ -395,7 +423,8 @@ export function attachPerception(client: BedrockClient, world: World): void {
       world.inventory.set(slot, {
         networkId: it.network_id,
         count: it.count,
-        name: it.name,
+        name: it.name ?? world.itemNames.get(it.network_id),
+        stackId: it.has_stack_id ? it.stack_id : undefined,
         nbt: it.extra?.nbt,
       });
     }

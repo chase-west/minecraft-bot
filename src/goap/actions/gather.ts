@@ -21,6 +21,17 @@ export const findStoneAction: Action = {
   cost: 6,
 };
 
+// Dig straight down to reach the stone layer. Surface bots never stand next to
+// stone, so without this the stone -> cobble -> stone-pickaxe -> furnace chain
+// is unreachable. Cheaper than FindStone so the planner prefers digging over
+// trying to navigate to far/buried stone it can't path into.
+export const digDownAction: Action = {
+  name: "DigDown",
+  preconditions: (s: BotState) => !s.nearStone && s.hasWoodenPickaxe,
+  effects: { nearStone: true },
+  cost: 3,
+};
+
 export const mineStoneAction: Action = {
   name: "MineStone",
   preconditions: (s: BotState) => s.nearStone && s.hasWoodenPickaxe,

@@ -10,6 +10,8 @@ dist/
 
 # rollout data (large, runtime-generated)
 data/online/
+# packet captures from scripts/capture-craft.mjs (diagnostic, runtime-generated)
+data/capture/
 # archived rollout snapshots from a mode cutover, e.g. data/online_shadow_<ts>/
 data/online_*/
 
@@ -28,3 +30,23 @@ training/__pycache__/
 
 .DS_Store
 Thumbs.db
+
+# Added by backup-to-github.ps1 (secrets/common)
+__pycache__/
+.venv/
+venv/
+.conda/
+desktop.ini
+nul
+.env.*
+!.env.example
+*.pem
+*.key
+secrets
+credentials*
+*.keystore
+*.jks
+service-account*.json
+*serviceAccount*.json
+client_secret*.json
+local.properties

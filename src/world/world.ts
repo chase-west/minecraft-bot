@@ -25,6 +25,10 @@ export interface InventorySlot {
   networkId: number;
   count: number;
   name?: string;
+  // Server-assigned per-stack id (Item.stack_id when has_stack_id is set). The
+  // item_stack_request consume/take actions must reference the REAL stack_id;
+  // sending 0 gets rejected (status!=ok) on a server-authoritative BDS.
+  stackId?: number;
   nbt?: unknown;
 }
 
@@ -55,6 +59,12 @@ export class World {
   readonly blocks: BlockMap = new Map();
   readonly entities: Map<string, EntityInfo> = new Map(); // key = runtimeEntityId as string
   readonly inventory: Map<number, InventorySlot> = new Map(); // slot index → contents
+  // Item runtime/network id → name (e.g. 5 → "oak_log"), built from the
+  // start_game `itemstates` palette. Bedrock inventory packets carry only a
+  // numeric network_id, so without this every slot.name is undefined and all
+  // name-keyed logic (GOAP sense(), crafting, reward shaping) sees an empty
+  // inventory. "minecraft:" prefixes are stripped to match recipe names.
+  readonly itemNames: Map<number, string> = new Map();
   readonly self: SelfState = {
     runtimeEntityId: null,
     position: { x: 0, y: 0, z: 0 },

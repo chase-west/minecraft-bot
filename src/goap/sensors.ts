@@ -1,7 +1,7 @@
 import type { World } from "../world/world.js";
 import type { BotState } from "./types.js";
 import { DEFAULT_STATE } from "./types.js";
-import { findNearbyTree, findNearbyStone } from "../world/semantic.js";
+import { findNearbyTree, isStoneAdjacent } from "../world/semantic.js";
 
 /** Project the voxel/entity world model into the planner's symbolic state. */
 export function sense(world: World): BotState {
@@ -32,9 +32,12 @@ export function sense(world: World): BotState {
   const threat = world.nearestHostile(20);
   const threatNearby = !!threat;
 
-  // Use geometric semantics: trees = vertical pillars, stone = dominant non-air id near surface.
+  // Geometric semantics: trees = vertical log pillars; nearStone = a known-stone
+  // block within break reach (true only once the bot is in the stone layer, so
+  // the planner digs down on the surface rather than trying to mine unreachable
+  // buried stone).
   const nearTree = findNearbyTree(world) !== null;
-  const nearStone = findNearbyStone(world) !== null;
+  const nearStone = isStoneAdjacent(world);
 
   return {
     ...DEFAULT_STATE,

@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { decodeSubChunk } from "../world/decoder.js";
 import { World } from "../world/world.js";
-import { findNearbyTree, findNearbyStone, inferGroundId } from "../world/semantic.js";
+import { findNearbyTree, findNearbyStone, inferGroundId, inferStoneId, isStoneAdjacent } from "../world/semantic.js";
 import { resetLearnedLogIds } from "../world/logIds.js";
+import { resetLearnedStoneIds, isStoneId } from "../world/stoneIds.js";
 
 function writeVarInt(buf: number[], value: number): void {
   while (value & ~0x7f) {
@@ -126,13 +127,43 @@ test("semantic: findNearbyTree REJECTS a grounded leaf blob (no canopy-stripping
   assert.equal(tree, null, "a solid leaf blob must not be learned/reported as a tree");
 });
 
-test("semantic: findNearbyStone returns the dominant ground block near player", () => {
+test("semantic: a surface-only world reports NO stone (no dirt-as-stone false positive)", () => {
+  // The bug this replaced: findNearbyStone returned the dominant surface id
+  // (grass/dirt) so MineStone mined dirt and cobble never dropped. With only a
+  // surface layer one block below the bot, there is no sub-surface geometry to
+  // learn stone from, so findNearbyStone is null and the bot is not nearStone.
+  resetLearnedStoneIds();
   const world = new World();
   world.self.position = { x: 0, y: 64, z: 0 };
   for (let x = -4; x < 4; x++) for (let z = -4; z < 4; z++) {
-    world.setBlock({ x, y: 63, z }, { runtimeId: 1 });
+    world.setBlock({ x, y: 63, z }, { runtimeId: 1 }); // surface dirt only
   }
+  assert.equal(findNearbyStone(world), null, "surface dirt must not be reported as stone");
+  assert.equal(isStoneAdjacent(world), false, "bot on the surface is not next to stone");
+});
+
+test("semantic: stone is learned from sub-surface geometry, then found + adjacent", () => {
+  // A realistic column: dirt just under the bot, a thick stone layer below it.
+  // inferStoneId must pick the sub-surface dominant id (2), never the surface
+  // dirt (1), and findNearbyStone must return a block of that id.
+  resetLearnedStoneIds();
+  const world = new World();
+  world.self.position = { x: 0, y: 64, z: 0 };
+  for (let x = -4; x < 4; x++) for (let z = -4; z < 4; z++) {
+    world.setBlock({ x, y: 63, z }, { runtimeId: 1 }); // dirt under our feet
+    for (let y = 50; y <= 60; y++) {
+      world.setBlock({ x, y, z }, { runtimeId: 2 }); // stone layer well below
+    }
+  }
+  const learned = inferStoneId(world);
+  assert.equal(learned, 2, "sub-surface dominant id is stone, not surface dirt");
+  assert.equal(isStoneId(2), true);
+  assert.equal(isStoneId(1), false, "surface dirt must never be learned as stone");
   const stone = findNearbyStone(world);
-  assert.ok(stone);
-  assert.equal(world.getBlock(stone!)!.runtimeId, 1);
+  assert.ok(stone, "a stone block should be found once the id is known");
+  assert.equal(world.getBlock(stone!)!.runtimeId, 2);
+
+  // Drop the bot into the stone layer: now it is adjacent to stone.
+  world.self.position = { x: 0, y: 55, z: 0 };
+  assert.equal(isStoneAdjacent(world), true, "bot standing in the stone layer is nearStone");
 });

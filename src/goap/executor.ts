@@ -15,7 +15,9 @@ import { makeLogger } from "../utils/logger.js";
 import { RecipeRegistry } from "../crafting/registry.js";
 import { craftByOutputName } from "../crafting/craft.js";
 import { openCraftingTable, closeContainer, isContainerOpen } from "../crafting/container.js";
-import { findNearbyTree, findNearbyStone, blacklistTree } from "../world/semantic.js";
+import { findNearbyTree, findNearbyStone, blacklistTree, inferStoneId, isStoneAdjacent } from "../world/semantic.js";
+import { isStoneId } from "../world/stoneIds.js";
+import { isAirRuntimeId } from "../world/decoder.js";
 
 const log = makeLogger("goap-exec");
 
@@ -145,6 +147,28 @@ export const IMPLEMENTATIONS: Record<string, Impl> = {
       if (r.broken) chopped++;
       else if (++fails >= 2) break;
     }
+
+    // Collect the drops. We break logs from up to ~5 blocks away (break reach),
+    // but Bedrock's item pickup radius is only ~1 block, so the logs fall at the
+    // trunk and are never collected from the stand spot — `wood` stays 0 even
+    // though the column broke. The trunk is now cleared (air), so walk onto the
+    // base, and a couple of its neighbours, to sweep up the dropped items. Stop
+    // as soon as the log count actually rises.
+    if (chopped > 0) {
+      const before = countLogs(world);
+      const sweep: Vec3[] = [
+        { x: tree.x, y: tree.y, z: tree.z },
+        { x: tree.x + 1, y: tree.y, z: tree.z },
+        { x: tree.x - 1, y: tree.y, z: tree.z },
+        { x: tree.x, y: tree.y, z: tree.z + 1 },
+        { x: tree.x, y: tree.y, z: tree.z - 1 },
+      ];
+      for (const spot of sweep) {
+        await navigateTo(world, input, spot, { timeoutMs: 6_000, maxNodes: 20_000 });
+        if (countLogs(world) > before) break;
+      }
+      log.info(`chop collect: logs ${before} -> ${countLogs(world)}`);
+    }
     return { ok: chopped > 0, reason: chopped === 0 ? "no_progress" : undefined };
   },
 
@@ -155,17 +179,50 @@ export const IMPLEMENTATIONS: Record<string, Impl> = {
     return { ok: r.arrived, reason: r.reason };
   },
 
+  // Dig straight down to the stone layer. mineBlock is awaited in sequence (the
+  // executor never overlaps calls), so no mineBusy guard is needed here. A
+  // wooden pickaxe is equipped so the stone we eventually break drops cobble
+  // instead of nothing. Hard-stops if the block below is air (a cave/pit) so we
+  // don't drop into a void. NOTE: this does not yet detect lava by id (no lava
+  // classifier until the fluids milestone) — test on a controlled world.
+  DigDown: async ({ client, world, input }) => {
+    selectByName(client, world, "pickaxe");
+    const MAX_STEPS = 16;
+    for (let step = 0; step < MAX_STEPS; step++) {
+      inferStoneId(world); // learn the stone id as soon as sub-surface is decoded
+      const feet = v3floor(world.self.position);
+      const below: Vec3 = { x: feet.x, y: feet.y - 1, z: feet.z };
+      const belowBlock = world.getBlock(below);
+      // Stone reached: stop here, adjacent to it, ready for MineStone.
+      if (belowBlock && isStoneId(belowBlock.runtimeId)) {
+        return { ok: true };
+      }
+      // Hazard / nothing to dig: air directly below means a cave or open pit.
+      if (!belowBlock || isAirRuntimeId(belowBlock.runtimeId)) {
+        // If we already stand on stone-adjacent terrain, treat as success.
+        return isStoneAdjacent(world)
+          ? { ok: true }
+          : { ok: false, reason: "air_below" };
+      }
+      const r = await mineBlock(client, world, input, below);
+      if (!r.broken) return { ok: false, reason: `dig_blocked:${r.reason ?? "unknown"}` };
+      // Block broke; the server drops us into the hole. Next iteration re-reads
+      // our (now lower) feet position.
+    }
+    return isStoneAdjacent(world) ? { ok: true } : { ok: false, reason: "no_stone_found" };
+  },
+
   MineStone: async ({ client, world, input }) => {
     selectByName(client, world, "pickaxe");
     let mined = 0;
     for (let i = 0; i < 4; i++) {
-      const candidate = findNearbyStone(world) ?? findNearbyBlockByNameContains(world, "stone");
+      const candidate = findNearbyStone(world);
       if (!candidate) break;
       const r = await mineBlock(client, world, input, candidate);
       if (r.broken) mined++;
       else break;
     }
-    return { ok: mined > 0 };
+    return { ok: mined > 0, reason: mined === 0 ? "no_stone_mined" : undefined };
   },
 
   HuntFood: async () => ({ ok: false, reason: "not_implemented_yet" }),
@@ -285,6 +342,15 @@ function findTreeStandSpot(world: World, base: Vec3): Vec3 | null {
     }
   }
   return best;
+}
+
+/** Total count of log/wood items in the inventory (drop-collection progress). */
+function countLogs(world: World): number {
+  let total = 0;
+  for (const slot of world.inventory.values()) {
+    if (slot.count > 0 && slot.name?.includes("log")) total += slot.count;
+  }
+  return total;
 }
 
 function findNearbyBlockByNameContains(world: World, needle: string): { x: number; y: number; z: number } | null {

@@ -81,7 +81,7 @@ export class Agent {
     attachChunkStream(this.client, this.world, this.chunks);
     attachContainerEvents(this.client);
     attachCraftResponses(this.client);
-    this.recipes.attach(this.client);
+    this.recipes.attach(this.client, this.world);
     // Perception emits "bot_died" when health crosses to ≤0. Latch a flag so
     // the next trajectory log marks the transition terminal — critical for
     // DQN learning to attribute the -50 death reward without bootstrap-bleed.

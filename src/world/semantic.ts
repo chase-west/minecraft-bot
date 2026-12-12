@@ -24,6 +24,7 @@ import type { Vec3 } from "../utils/vec3.js";
 import type { World } from "./world.js";
 import { isAirRuntimeId } from "./decoder.js";
 import { isLogId, addLogId } from "./logIds.js";
+import { isStoneId, addStoneId, hasKnownStoneId } from "./stoneIds.js";
 
 // Trees the bot tried and failed to reach, suppressed for a while so it stops
 // fixating on an unreachable one (e.g. a tree down a pit) and looks elsewhere.
@@ -213,12 +214,76 @@ function hasLeafCanopy(world: World, x: number, trunkTop: number, z: number, gro
 }
 
 /**
- * Find the nearest "stone" — interpreted as the most-common ground block ID.
- * Returns a block position near surface level so the bot can navigate + mine it.
+ * Learn the "stone" runtime id from sub-surface geometry and register it via
+ * addStoneId. Stone is the dominant non-air block strictly BELOW the surface;
+ * the surface itself is grass/dirt/sand, which inferGroundId wrongly returned
+ * as the mining target (the bot then mined dirt and never got cobble). We scan
+ * only blocks at least `minDepth` below the bot's feet so the surface layer
+ * can't poison the count, and require a minimum sample so a couple of stray
+ * decoded blocks aren't learned. Returns the learned id, or null if there isn't
+ * enough sub-surface geometry decoded yet.
  */
-export function findNearbyStone(world: World, maxRange = 32): Vec3 | null {
-  const groundId = inferGroundId(world);
-  if (groundId === null) return null;
+export function inferStoneId(world: World, minDepth = 3, minSamples = 24): number | null {
+  const py = Math.floor(world.self.position.y);
+  const counts = new Map<number, number>();
+  let scanned = 0;
+  for (const [key, block] of world.blocks.entries()) {
+    if (isAirRuntimeId(block.runtimeId)) continue;
+    const y = Number(key.split(",")[1]);
+    if (y > py - minDepth) continue; // skip the surface + the blocks under our feet
+    counts.set(block.runtimeId, (counts.get(block.runtimeId) ?? 0) + 1);
+    if (++scanned > 50_000) break;
+  }
+  let bestId = -1;
+  let bestN = 0;
+  for (const [id, n] of counts) {
+    if (n > bestN) { bestN = n; bestId = id; }
+  }
+  if (bestId === -1 || bestN < minSamples) return null;
+  addStoneId(bestId);
+  return bestId;
+}
+
+/**
+ * True when a known-stone block is within break reach of the bot — i.e. stone
+ * the bot can actually mine from where it stands right now. This is the meaning
+ * of the planner's `nearStone`: on the surface it reads FALSE (stone sits below
+ * a few blocks of dirt, out of reach), and only after DigDown puts the bot in
+ * the stone layer does it read TRUE. Decoupling "near" from "exists somewhere
+ * within 32 blocks" is what stops the planner from picking MineStone on the
+ * surface (where it can't reach the stone through the dirt) instead of digging.
+ */
+export function isStoneAdjacent(world: World, reach = 4.5): boolean {
+  if (!hasKnownStoneId()) inferStoneId(world);
+  if (!hasKnownStoneId()) return false;
+  const ex = world.self.position.x;
+  const ey = world.self.position.y + 1.62; // eye height
+  const ez = world.self.position.z;
+  const fx = Math.floor(ex), fy = Math.floor(world.self.position.y), fz = Math.floor(ez);
+  const r2 = reach * reach;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dy = -2; dy <= 1; dy++) {
+        const b = world.getBlock({ x: fx + dx, y: fy + dy, z: fz + dz });
+        if (!b || !isStoneId(b.runtimeId)) continue;
+        const cx = fx + dx + 0.5, cy = fy + dy + 0.5, cz = fz + dz + 0.5;
+        const ddx = cx - ex, ddy = cy - ey, ddz = cz - ez;
+        if (ddx * ddx + ddy * ddy + ddz * ddz <= r2) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Find the nearest known-stone block within range, for the MineStone executor
+ * to target. Returns null when no stone id has been learned yet (so the planner
+ * digs down to expose stone rather than mining dirt). Once the bot is in the
+ * stone layer the nearest hits are the walls/floor right beside it.
+ */
+export function findNearbyStone(world: World, maxRange = 32, maxYDelta = 8): Vec3 | null {
+  if (!hasKnownStoneId()) inferStoneId(world);
+  if (!hasKnownStoneId()) return null;
   const px = Math.floor(world.self.position.x);
   const py = Math.floor(world.self.position.y);
   const pz = Math.floor(world.self.position.z);
@@ -226,12 +291,11 @@ export function findNearbyStone(world: World, maxRange = 32): Vec3 | null {
   let best: Vec3 | null = null;
   let bestD = Infinity;
   for (const [key, block] of world.blocks.entries()) {
-    if (block.runtimeId !== groundId) continue;
+    if (!isStoneId(block.runtimeId)) continue;
     const [xs, ys, zs] = key.split(",");
     const x = Number(xs), y = Number(ys), z = Number(zs);
     if (Math.abs(x - px) > maxRange || Math.abs(z - pz) > maxRange) continue;
-    // Prefer blocks near the player's y level (avoid bedrock floor / sky).
-    if (Math.abs(y - py) > 6) continue;
+    if (Math.abs(y - py) > maxYDelta) continue;
     const dx = x - px, dz = z - pz, dy = y - py;
     const d = dx * dx + dz * dz + dy * dy;
     if (d < bestD) { bestD = d; best = { x, y, z }; }
